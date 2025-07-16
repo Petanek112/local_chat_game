@@ -2,12 +2,16 @@ from fastapi import FastAPI, Request # type: ignore
 from fastapi.responses import HTMLResponse, StreamingResponse # type: ignore
 from fastapi.staticfiles import StaticFiles # type: ignore
 from fastapi.templating import Jinja2Templates # type: ignore
+from starlette.middleware.sessions import SessionMiddleware # type: ignore
 import requests
 import json
+
+YOUR_SECRET_COOKIE_KEY = "14725836978945612359"
 
 app = FastAPI()
 
 app.mount("/static", StaticFiles(directory="static"), name="static")
+app.add_middleware(SessionMiddleware, secret_key=YOUR_SECRET_COOKIE_KEY)
 templates = Jinja2Templates(directory="templates")
 
 OLLAMA_URL = "http://localhost:11434/api/chat"
@@ -41,14 +45,21 @@ async def index(request: Request):
 async def chat_stream(request: Request):
     data = await request.json()
     user_message = data.get("message", "")
-    messages.append({"role": "user", "content": user_message})
 
-    def event_generator():
+    session = request.session
+
+    if "messages" not in session:
+        session["messages"] = [{"role": "system", "content": SYSTEM_PROMPT}]
+
+    session["messages"].append({"role": "user", "content": user_message})
+
+    def stream_response():
         reply = ""
         thinking = False
+
         with requests.post(OLLAMA_URL, json={
             "model": MODEL_NAME,
-            "messages": messages,
+            "messages": session["messages"],
             "stream": True
         }, stream=True) as r:
             for line in r.iter_lines(decode_unicode=True):
@@ -65,11 +76,15 @@ async def chat_stream(request: Request):
                     elif thinking or not content.strip():
                         continue
                     reply += content
-                    # ✅ Yield a plain text line (required by StreamingResponse)
                     yield content
                 except Exception:
                     yield "[Error decoding chunk]\n"
-        messages.append({"role": "assistant", "content": reply})
 
-    return StreamingResponse(event_generator(), media_type="text/plain")
+        session["messages"].append({"role": "assistant", "content": reply})
 
+    return StreamingResponse(stream_response(), media_type="text/plain")
+
+@app.post("/reset")
+async def reset_chat(request: Request):
+    request.session.clear()
+    return {"message": "Chat history cleared."}
