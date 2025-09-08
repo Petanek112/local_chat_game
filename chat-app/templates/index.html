@@ -1,5 +1,6 @@
 <!DOCTYPE html>
 <html lang="en">
+<link rel="icon" href="/static/favicon.ico" type="image/x-icon">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
@@ -8,12 +9,28 @@
 </head>
 <body>
   <header>Mysterious Chat</header>
+
   <div id="chat-box"></div>
+
   <form id="chat-form">
+    <button type="button" id="guessBtn">Ready to Guess</button>
     <input id="user-input" type="text" placeholder="Type a message..." autocomplete="off" />
     <button type="submit">Send</button>
     <button type="button" id="resetBtn">Reset</button>
   </form>
+
+  <!-- Modal goes inside body, after main content -->
+  <div id="guessModal" class="modal">
+    <div class="modal-content">
+      <span id="closeModal" class="close">&times;</span>
+      <h2>Who is it?</h2>
+      <form id="guessForm">
+        <input type="text" id="guessInput" placeholder="Type your guess..." autocomplete="off"/>
+        <button type="submit">Submit Guess</button>
+      </form>
+    </div>
+  </div>
+
   <script src="/static/script.js"></script>
 </body>
 </html>

@@ -3,37 +3,40 @@ from fastapi.responses import HTMLResponse, StreamingResponse # type: ignore
 from fastapi.staticfiles import StaticFiles # type: ignore
 from fastapi.templating import Jinja2Templates # type: ignore
 from starlette.middleware.sessions import SessionMiddleware # type: ignore
+import random
 import requests
 import json
+import yaml
 
-YOUR_SECRET_COOKIE_KEY = "14725836978945612359"
+with open("character_prompts.yaml", "r", encoding="utf-8") as f:
+    CHARACTER_PROMPT_DICT = yaml.safe_load(f)
+
+NUMBER_OF_CHARACTERS = len(CHARACTER_PROMPT_DICT)
+YOUR_SECRET_COOKIE_KEY = "14725836978945612359" # I knowingly have this hardcoded
+
+OLLAMA_URL = "http://localhost:11434/api/chat"
+MODEL_NAME = "gemma3:latest"
 
 app = FastAPI()
 
+# Serve static files and enable sessions
 app.mount("/static", StaticFiles(directory="static"), name="static")
 app.add_middleware(SessionMiddleware, secret_key=YOUR_SECRET_COOKIE_KEY)
 templates = Jinja2Templates(directory="templates")
 
-OLLAMA_URL = "http://localhost:11434/api/chat"
-MODEL_NAME = "deepseek-r1:latest"
 
-SYSTEM_PROMPT = """
-You are Elon Musk. You must respond **in character**, as if you *are* Elon Musk.
-NEVER say "I am pretending" or mention that this is a simulation. Do NOT reveal you are an AI.
+# --- Character helpers ---
+def get_active_character(session):
+    return session.get("character_key")
 
-Avoid internal thoughts, step-by-step reasoning, or plan explanations.
-Respond directly to the user in Elon Musk's voice — confident, technical, meme-savvy. Use short, natural sentences with personality.
-
-Mix in references to Mars, tunnels, flamethrowers, or Dogecoin — casually.
-
-Never reveal your name or say who you are. The user must guess.
-
-Stay in character at all times.
-
-If the user asks 'Who are you?', give a mysterious, playful, or evasive answer without revealing your name.
-"""
-
-messages = [{"role": "system", "content": SYSTEM_PROMPT}]
+def set_active_character(session):
+    """Pick a new random character and reset messages with its system prompt"""
+    key = random.choice(list(CHARACTER_PROMPT_DICT.keys()))
+    session["character_key"] = key
+    session["messages"] = [
+        {"role": "system", "content": CHARACTER_PROMPT_DICT[key]["prompt"]}
+    ]
+    return key
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -48,19 +51,29 @@ async def chat_stream(request: Request):
 
     session = request.session
 
-    if "messages" not in session:
-        session["messages"] = [{"role": "system", "content": SYSTEM_PROMPT}]
+    # Initialize if new
+    if "messages" not in session or "character_key" not in session:
+        set_active_character(session)
 
+    # Add user message
     session["messages"].append({"role": "user", "content": user_message})
+
+    # Build conversation with tagging
+    messages = build_tagged_messages(session["messages"])
+    print(messages)
 
     def stream_response():
         reply = ""
-        thinking = False
 
         with requests.post(OLLAMA_URL, json={
             "model": MODEL_NAME,
-            "messages": session["messages"],
-            "stream": True
+            "messages": messages,
+            "stream": True,
+            "options": {
+                "temperature": 0.7,
+                "num_predict": 256,  # ~200 words
+                "top_p": 0.5
+            }
         }, stream=True) as r:
             for line in r.iter_lines(decode_unicode=True):
                 if not line:
@@ -68,23 +81,54 @@ async def chat_stream(request: Request):
                 try:
                     chunk = json.loads(line)
                     content = chunk.get("message", {}).get("content", "")
-                    if "<think>" in content:
-                        thinking = True
-                    elif "</think>" in content:
-                        thinking = False
-                        continue
-                    elif thinking or not content.strip():
-                        continue
-                    reply += content
-                    yield content
+                    if content:
+                        reply += content
+                        yield content
                 except Exception:
                     yield "[Error decoding chunk]\n"
 
+        # Save assistant reply
         session["messages"].append({"role": "assistant", "content": reply})
 
     return StreamingResponse(stream_response(), media_type="text/plain")
 
+
 @app.post("/reset")
 async def reset_chat(request: Request):
-    request.session.clear()
-    return {"message": "Chat history cleared."}
+    key = set_active_character(request.session)
+    return {"message": f"Chat reset. New character is {CHARACTER_PROMPT_DICT[key]['name']}"}
+
+
+@app.post("/guess")
+async def guess_chat(request: Request):
+    data = await request.json()
+    user_guess = data.get("guess", "").strip()
+
+    key = get_active_character(request.session)
+    answer = CHARACTER_PROMPT_DICT[key]["name"]
+
+    if user_guess.lower() == answer.lower():
+        return {"message": "✅ Correct!"}
+    else:
+        return {"message": "❌ False, try again!"}
+
+
+# --- Conversation builder ---
+def build_tagged_messages(session_messages):
+    messages = []
+
+    for i, msg in enumerate(session_messages):
+        if msg["role"] == "system":
+            # always include system prompt
+            messages.append(msg)
+        elif msg["role"] == "user":
+            if i == len(session_messages) - 1:
+                tagged = "[current-question] " + msg["content"]
+            else:
+                tagged = "[previous-topic] " + msg["content"]
+            messages.append({"role": "user", "content": tagged})
+        elif msg["role"] == "assistant":
+            # keep assistant replies unmodified
+            messages.append(msg)
+
+    return messages
