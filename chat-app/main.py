@@ -45,12 +45,12 @@ async def index(request: Request):
 
 
 @app.post("/chat")
-async def chat_stream(request: Request):
+async def chat_stream(request: Request) -> StreamingResponse:
     data = await request.json()
     user_message = data.get("message", "")
 
     session = request.session
-
+    
     # Initialize if new
     if "messages" not in session or "character_key" not in session:
         set_active_character(session)
@@ -61,7 +61,7 @@ async def chat_stream(request: Request):
     # Build conversation with tagging
     messages = build_tagged_messages(session["messages"])
     print(messages)
-
+    print("-------------------------------\n")
     def stream_response():
         reply = ""
 
@@ -70,28 +70,21 @@ async def chat_stream(request: Request):
             "messages": messages,
             "stream": True,
             "options": {
-                "temperature": 0.7,
-                "num_predict": 256,  # ~200 words
+                "temperature": 0.7,  # Randomnes
+                "num_predict": 128,  # ~100 words
                 "top_p": 0.5
             }
-        }, stream=True) as r:
+        }, stream=True) as r: # Open a streamed HTTP request
             for line in r.iter_lines(decode_unicode=True):
                 if not line:
                     continue
-                try:
-                    chunk = json.loads(line)
-                    content = chunk.get("message", {}).get("content", "")
-                    if content:
-                        reply += content
-                        yield content
-                except Exception:
-                    yield "[Error decoding chunk]\n"
-
-        # Save assistant reply
-        session["messages"].append({"role": "assistant", "content": reply})
-
+                chunk = json.loads(line)
+                content = chunk.get("message", {}).get("content", "")
+                if content:
+                    reply += content
+                    yield content # Generator syntax Send chunk to client immediately
+            # I Cannot Append anything here to session["messages"]
     return StreamingResponse(stream_response(), media_type="text/plain")
-
 
 @app.post("/reset")
 async def reset_chat(request: Request):
@@ -128,6 +121,7 @@ def build_tagged_messages(session_messages):
                 tagged = "[previous-topic] " + msg["content"]
             messages.append({"role": "user", "content": tagged})
         elif msg["role"] == "assistant":
+            print("Leaving Assistant unchanged")
             # keep assistant replies unmodified
             messages.append(msg)
 
